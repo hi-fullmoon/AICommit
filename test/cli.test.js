@@ -58,7 +58,14 @@ test('parseArgs recognizes split plan/apply artifact commands', () => {
   assert.equal(apply.splitCommand, 'apply');
   assert.equal(apply.split, null);
   assert.equal(apply.splitPlanFile, 'plan.json');
-  assert.throws(() => parseArgs(['split', 'plan', '--scope=all']), /requires --file/);
+  const managedSplitPlan = parseArgs(['split', 'plan', '--scope=all', '--yes']);
+  assert.equal(managedSplitPlan.splitCommand, 'plan');
+  assert.equal(managedSplitPlan.splitPlanFile, null);
+  assert.equal(managedSplitPlan.dryRun, true);
+  assert.throws(
+    () => parseArgs(['split', 'apply', '--yes']),
+    /requires --file=<path> or --plan=<id>/,
+  );
   assert.throws(() => parseArgs(['split', 'apply', '--file=x', '--scope=all']), /reads its scope/);
   assert.throws(
     () => parseArgs(['split', 'unknown', '--file=x']),
@@ -76,9 +83,16 @@ test('parseArgs recognizes split plan/apply artifact commands', () => {
   assert.equal(generate.generate, true);
   assert.equal(generate.generateScope, 'staged');
   assert.equal(generate.dryRun, true);
+  const managedGenerate = parseArgs(['generate', '--scope=staged', '--yes']);
+  assert.equal(managedGenerate.generate, true);
+  assert.equal(managedGenerate.splitPlanFile, null);
   assert.equal(parseArgs(['apply', '--file=/tmp/commit-plan.json', '--yes']).splitCommand, 'apply');
+  assert.equal(
+    parseArgs(['apply', '--plan=plan-0123456789ab', '--yes']).planId,
+    'plan-0123456789ab',
+  );
   assert.equal(parseArgs(['split', 'status', '--output=json']).splitCommand, 'status');
-  assert.throws(() => parseArgs(['generate', '--scope=staged']), /requires --scope/);
+  assert.throws(() => parseArgs(['generate']), /requires --scope/);
 
   const resume = parseArgs(['split', 'resume', '--yes']);
   assert.equal(resume.splitCommand, 'resume');
@@ -200,8 +214,75 @@ test('parseArgs recognizes team policy template and check inputs', () => {
   assert.throws(() => parseArgs(['policy', 'template', '--output=json']), /takes no arguments/);
   assert.throws(
     () => parseArgs(['policy', 'check', '--file=message', '--range=HEAD']),
-    /either --file or --range/,
+    /at most one input/,
   );
   assert.throws(() => parseArgs(['--range=HEAD']), /only valid with/);
   assert.throws(() => parseArgs(['policy', 'check', '--provider=x']), /policy check accepts only/);
+
+  const inlinePolicy = parseArgs([
+    'policy',
+    'check',
+    '--message=feat: inline check',
+    '--output=json',
+  ]);
+  assert.equal(inlinePolicy.policyAction, 'check');
+  assert.equal(inlinePolicy.inlineMessage, 'feat: inline check');
+  assert.equal(parseArgs(['policy', 'check', '--stdin']).readStdin, true);
+  assert.throws(
+    () => parseArgs(['policy', 'check', '--message=feat: a', '--range=HEAD']),
+    /at most one input/,
+  );
+});
+
+test('parseArgs recognizes inspect, plan, mcp, --cwd, --offline, and --hint options', () => {
+  const inspect = parseArgs(['inspect', '--cwd=/tmp/repo', '--scope=staged', '--output=json']);
+  assert.equal(inspect.inspect, true);
+  assert.equal(inspect.targetPath, '/tmp/repo');
+  assert.equal(inspect.inspectScope, 'staged');
+  assert.equal(inspect.output, 'json');
+
+  const planCreate = parseArgs([
+    'plan',
+    'create',
+    '--scope=all',
+    '--message=feat: manual plan',
+    '--output=json',
+  ]);
+  assert.equal(planCreate.planAction, 'create');
+  assert.equal(planCreate.planScope, 'all');
+  assert.equal(planCreate.inlineMessage, 'feat: manual plan');
+
+  const planUpdate = parseArgs([
+    'plan',
+    'update',
+    '--plan=plan-0123456789ab',
+    '--groups-json=[{"message":"fix: x","files":["a.js"]}]',
+  ]);
+  assert.equal(planUpdate.planAction, 'update');
+  assert.equal(planUpdate.planId, 'plan-0123456789ab');
+  assert.ok(planUpdate.groupsJson);
+
+  const planValidate = parseArgs(['plan', 'validate', '--plan=plan-0123456789ab', '--output=json']);
+  assert.equal(planValidate.planAction, 'validate');
+  assert.equal(planValidate.planId, 'plan-0123456789ab');
+
+  assert.throws(() => parseArgs(['plan']), /create, update, or validate/);
+  assert.throws(() => parseArgs(['plan', 'create']), /requires exactly one input/);
+  assert.throws(() => parseArgs(['plan', 'validate']), /requires either --plan/);
+
+  const doctorOffline = parseArgs(['doctor', '--offline', '--cwd=/tmp/repo', '--output=json']);
+  assert.equal(doctorOffline.doctor, true);
+  assert.equal(doctorOffline.offline, true);
+  assert.equal(doctorOffline.targetPath, '/tmp/repo');
+  assert.throws(() => parseArgs(['--offline']), /only valid with "aicommit doctor"/);
+
+  const hinted = parseArgs(['generate', '--scope=staged', '--hint=fix race condition', '--yes']);
+  assert.equal(hinted.cliHint, 'fix race condition');
+  assert.throws(
+    () => parseArgs(['generate', '--scope=staged', `--hint=${'x'.repeat(501)}`, '--yes']),
+    /at most 500 characters/,
+  );
+
+  assert.equal(parseArgs(['mcp']).mcp, true);
+  assert.throws(() => parseArgs(['mcp', '--output=json']), /takes no arguments/);
 });

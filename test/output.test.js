@@ -72,6 +72,27 @@ test('success and error machine outputs validate against the published JSON sche
   validate(error, schema);
   assert.equal(success.error, null);
   assert.deepEqual(success.data, { configValid: true });
+
+  const agentData = successOutput({
+    exitReason: 'inspect_ok',
+    data: {
+      planId: 'plan-0123456789ab',
+      checks: [{ name: 'Node.js', status: 'pass', message: 'v24.0.0' }],
+      inspect: {
+        repo: { projectRoot: '/repo', branch: 'main', head: null, unborn: true },
+        changes: { staged: [], unstaged: [], untracked: [], all: [], counts: { staged: 0 } },
+        diffStats: {
+          staged: { files: 0, additions: 0, deletions: 0 },
+          all: { files: 0, additions: 0, deletions: 0 },
+        },
+        policy: { version: 1 },
+        sensitive: { scope: 'all', detected: false, count: 0, findings: [] },
+        split: { state: 'idle' },
+        largeChange: { strategy: 'auto', wouldTriggerSingle: false, wouldTriggerSplit: false },
+      },
+    },
+  });
+  validate(agentData, schema);
   assert.equal(error.exitReason, 'network');
   assert.equal(success.schemaVersion, '1.1');
   assert.equal(success.commitState, 'complete');

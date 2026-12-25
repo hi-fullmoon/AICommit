@@ -142,6 +142,41 @@ test('local message files and CI ranges use the same committed team policy', (t)
     new Set(invalidOutput.data.results[0].issues.map((issue) => issue.code)),
     new Set(['type', 'scope_required', 'language']),
   );
+  assert.ok(
+    invalidOutput.data.results[0].issues.every(
+      (issue) => typeof issue.hint === 'string' && issue.hint.length > 0,
+    ),
+  );
+  assert.ok(invalidOutput.error.nextAction);
+
+  const inlineValid = runCli(
+    repo,
+    home,
+    ['policy', 'check', `--message=${message.trim()}`, '--output=json'],
+    env,
+  );
+  assert.equal(inlineValid.code, 0, inlineValid.stdout + inlineValid.stderr);
+  assert.equal(JSON.parse(inlineValid.stdout).data.source, 'message');
+
+  const stdinValid = spawnSync(
+    process.execPath,
+    [CLI, 'policy', 'check', '--stdin', '--output=json'],
+    {
+      cwd: repo,
+      input: message,
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        NO_COLOR: '1',
+        FORCE_COLOR: '0',
+        ...env,
+      },
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(stdinValid.status, 0, stdinValid.stdout + stdinValid.stderr);
+  assert.equal(JSON.parse(stdinValid.stdout).data.source, 'stdin');
   assert.equal(existsSync(helperMarker), false);
   assert.doesNotMatch(
     local.stdout + local.stderr + ci.stdout + ci.stderr + invalid.stdout + invalid.stderr,
