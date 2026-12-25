@@ -4,6 +4,20 @@ This file lists notable user-facing changes. Internal refactors, test-only chang
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-25
+
+### Added
+
+- Added read-only `aicommit inspect` (with `--output=json`) to report staged/unstaged/untracked changes, diff stats, effective `commitPolicy` and commitlint constraints, sensitive-data findings, split checkpoint status, and large-change assessment without calling an LLM.
+- Added `aicommit plan create|update|validate` and managed `.git/aicommit/plans/<planId>.json` storage (`--plan=<id>`), allowing AI coding agents and scripts to build, refine, validate, and transactionally apply fingerprinted commit plans directly or alongside `generate` and `split plan`.
+- Added the zero-dependency stdio MCP server (`aicommit mcp`) exposing 8 typed tools, exported the headless programmatic API at `@hifullmoon/aicommit/core`, and bundled `docs/agent-integration.md` and `templates/SKILL.md`.
+- Added global `-C`/`--cwd`, generation `--hint`, `doctor --offline` (with structured `data.checks`), and `policy check --message`/`--stdin` (with non-sensitive remediation hints).
+
+### Changed
+
+- Non-interactive Git subprocess invocations now ignore stdin so JSON and MCP stdio streams cannot be disrupted or blocked by Git hooks.
+- Extended machine output schema 1.1 with optional `data.planId`, `data.checks`, and `data.inspect` fields while maintaining full backward compatibility.
+
 ## [2.6.14] - 2026-11-23
 
 ### Fixed
@@ -334,7 +348,8 @@ This file lists notable user-facing changes. Internal refactors, test-only chang
 - Added file-level split planning and execution with Git-state concurrency checks.
 - Added provider presets and user/project configuration boundaries.
 
-[Unreleased]: https://github.com/hi-fullmoon/AICommit/compare/v2.6.14...HEAD
+[Unreleased]: https://github.com/hi-fullmoon/AICommit/compare/v2.7.0...HEAD
+[2.7.0]: https://github.com/hi-fullmoon/AICommit/tree/v2.7.0
 [2.6.14]: https://github.com/hi-fullmoon/AICommit/tree/v2.6.14
 [2.6.13]: https://github.com/hi-fullmoon/AICommit/tree/v2.6.13
 [2.6.12]: https://github.com/hi-fullmoon/AICommit/tree/v2.6.12
