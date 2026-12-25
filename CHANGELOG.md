@@ -4,6 +4,12 @@ This file lists notable user-facing changes. Internal refactors, test-only chang
 
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-25
+
+### Fixed
+
+- Fixed Windows test home-directory isolation in `test/core.test.js` (`USERPROFILE`) so the full cross-platform release matrix passes for the `2.7.x` AI-agent features.
+
 ## [2.7.0] - 2026-12-25
 
 ### Added
@@ -348,7 +354,8 @@ This file lists notable user-facing changes. Internal refactors, test-only chang
 - Added file-level split planning and execution with Git-state concurrency checks.
 - Added provider presets and user/project configuration boundaries.
 
-[Unreleased]: https://github.com/hi-fullmoon/AICommit/compare/v2.7.0...HEAD
+[Unreleased]: https://github.com/hi-fullmoon/AICommit/compare/v2.7.1...HEAD
+[2.7.1]: https://github.com/hi-fullmoon/AICommit/tree/v2.7.1
 [2.7.0]: https://github.com/hi-fullmoon/AICommit/tree/v2.7.0
 [2.6.14]: https://github.com/hi-fullmoon/AICommit/tree/v2.6.14
 [2.6.13]: https://github.com/hi-fullmoon/AICommit/tree/v2.6.13

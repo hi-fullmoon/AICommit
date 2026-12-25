@@ -123,11 +123,16 @@ test('headless core generateCommitPlan works with local stub provider and explic
   const root = mkdtempSync(join(tmpdir(), 'aicommit-core-gen-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
   const home = join(root, 'home');
   mkdirSync(join(home, '.aicommit'), { recursive: true });
   process.env.HOME = home;
+  process.env.USERPROFILE = home;
   t.after(() => {
-    process.env.HOME = prevHome;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
   });
 
   const server = createServer((req, res) => {
