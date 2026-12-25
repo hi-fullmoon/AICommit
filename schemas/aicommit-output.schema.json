@@ -163,6 +163,70 @@
     "data": {
       "type": "object",
       "properties": {
+        "planId": {
+          "type": "string",
+          "pattern": "^plan-[0-9a-f]{12}$"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "status", "message"],
+            "properties": {
+              "name": { "type": "string" },
+              "status": { "enum": ["pass", "warn", "fail", "skip"] },
+              "message": { "type": "string" }
+            }
+          }
+        },
+        "inspect": {
+          "type": "object",
+          "required": [
+            "repo",
+            "changes",
+            "diffStats",
+            "policy",
+            "sensitive",
+            "split",
+            "largeChange"
+          ],
+          "properties": {
+            "repo": {
+              "type": "object",
+              "required": ["projectRoot", "branch", "head", "unborn"],
+              "properties": {
+                "projectRoot": { "type": "string" },
+                "branch": { "type": ["string", "null"] },
+                "head": { "type": ["string", "null"] },
+                "unborn": { "type": "boolean" }
+              }
+            },
+            "changes": { "type": "object" },
+            "diffStats": { "type": "object" },
+            "policy": { "type": "object" },
+            "sensitive": {
+              "type": "object",
+              "required": ["scope", "detected", "count", "findings"],
+              "properties": {
+                "scope": { "enum": ["staged", "all"] },
+                "detected": { "type": "boolean" },
+                "count": { "type": "integer", "minimum": 0 },
+                "findings": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            "split": { "type": "object" },
+            "largeChange": {
+              "type": "object",
+              "required": ["strategy", "wouldTriggerSingle", "wouldTriggerSplit"],
+              "properties": {
+                "strategy": { "type": "string" },
+                "wouldTriggerSingle": { "type": "boolean" },
+                "wouldTriggerSplit": { "type": "boolean" }
+              }
+            }
+          }
+        },
         "analysis": {
           "type": "object",
           "description": "Large-change coverage and shared request budget; never contains diff or intermediate summaries.",
