@@ -3,6 +3,9 @@
   "version": "2.6.14",
   "description": "AI Git commit message CLI for Conventional Commits with OpenAI, DeepSeek, OpenRouter and local Ollama models",
   "type": "module",
+  "exports": {
+    "./core": "./src/core.js"
+  },
   "bin": {
     "aicommit": "./bin/aicommit.js"
   },

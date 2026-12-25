@@ -16,7 +16,9 @@ export async function runModelTask({
   task,
   analysisBudget = null,
 }) {
-  const spinner = ora({ text: chalk.dim(spinnerText), color: 'cyan' }).start();
+  const spinner = machineOutput
+    ? null
+    : ora({ text: chalk.dim(spinnerText), color: 'cyan' }).start();
   let liveReasoning;
   let progressStatus = 'Thinking…';
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
@@ -26,12 +28,12 @@ export async function runModelTask({
           onProgress(status) {
             progressStatus = status;
             if (liveReasoning) liveReasoning.setProgress(status);
-            else if (spinner.isSpinning) spinner.text = chalk.dim(status);
+            else if (spinner?.isSpinning) spinner.text = chalk.dim(status);
           },
           onReasoningDelta(chunk) {
             if (!interactive) return;
             if (!liveReasoning) {
-              spinner.stop();
+              spinner?.stop();
               liveReasoning = startReasoningStream(
                 reasoning.maxDisplayChars,
                 chunk,
@@ -44,12 +46,14 @@ export async function runModelTask({
         }
       : null;
 
-  const cancelOnSigint = () => {
-    spinner.stop();
-    console.log(chalk.dim(`\n  ${cancelMessage}\n`));
-    process.exit(130); // 128 + SIGINT
-  };
-  process.on('SIGINT', cancelOnSigint);
+  const cancelOnSigint = machineOutput
+    ? null
+    : () => {
+        spinner?.stop();
+        console.log(chalk.dim(`\n  ${cancelMessage}\n`));
+        process.exit(130); // 128 + SIGINT
+      };
+  if (cancelOnSigint) process.on('SIGINT', cancelOnSigint);
 
   try {
     let result;
@@ -60,13 +64,13 @@ export async function runModelTask({
       analysisBudget?.endRound();
     }
     if (liveReasoning) await liveReasoning.stop();
-    spinner.succeed(successMessage(result));
+    spinner?.succeed(successMessage(result));
     return result;
   } catch (err) {
     if (liveReasoning) await liveReasoning.stop();
-    spinner.fail(chalk.red(failureMessage));
+    spinner?.fail(chalk.red(failureMessage));
     throw err;
   } finally {
-    process.removeListener('SIGINT', cancelOnSigint);
+    if (cancelOnSigint) process.removeListener('SIGINT', cancelOnSigint);
   }
 }

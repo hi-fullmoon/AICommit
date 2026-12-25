@@ -699,14 +699,15 @@ function configHasApiKey(cfg) {
 
 // The git repo root, or cwd when not inside a repo (config files are still
 // looked up relative to cwd in that case). Shared by loadConfig and setup.
-export function getProjectRoot() {
+export function getProjectRoot(cwd = process.cwd()) {
   try {
     return execSync('git rev-parse --show-toplevel', {
+      cwd,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'ignore'],
     }).trim();
   } catch {
-    return process.cwd();
+    return cwd;
   }
 }
 
@@ -717,9 +718,9 @@ function warnLegacyConfig(kind, locations) {
 
 export async function loadConfig(
   cliProvider = null,
-  { model: cliModel = null, resolveCredentials = true } = {},
+  { model: cliModel = null, resolveCredentials = true, cwd = process.cwd() } = {},
 ) {
-  const projectRoot = getProjectRoot();
+  const projectRoot = getProjectRoot(cwd);
   let config = { ...DEFAULT_CONFIG };
   let catalog = DEFAULT_PROVIDER_CATALOG;
   const loaded = [];

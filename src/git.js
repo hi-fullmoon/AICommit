@@ -382,7 +382,7 @@ export function gitCommit(message, projectRoot, diagnosticsOnly = false) {
   // Git or a commit hook rejects the commit.
   execFileSync('git', ['commit', '-m', message], {
     cwd: projectRoot,
-    stdio: diagnosticsOnly ? [process.stdin, process.stderr, process.stderr] : 'inherit',
+    stdio: diagnosticsOnly ? ['ignore', process.stderr, process.stderr] : 'inherit',
   });
   return true;
 }
@@ -488,7 +488,7 @@ export function runGit(args, projectRoot, inherit = false, input = undefined) {
   try {
     const stdio =
       inherit === 'stderr'
-        ? [process.stdin, process.stderr, process.stderr]
+        ? ['ignore', process.stderr, process.stderr]
         : inherit
           ? 'inherit'
           : 'pipe';

@@ -30,7 +30,11 @@ function gitVersion() {
   }).trim();
 }
 
-export async function runDoctor(cliProvider = null, cliModel = null) {
+export async function runDoctor(
+  cliProvider = null,
+  cliModel = null,
+  { offline = false, cwd = process.cwd() } = {},
+) {
   const checks = [];
   const warnings = [];
   console.log('\n  ' + chalk.cyan.bold('Doctor diagnostics'));
@@ -51,17 +55,23 @@ export async function runDoctor(cliProvider = null, cliModel = null) {
     const failure = fail(ERROR_CATEGORIES.GIT_STATE, `Git is unavailable: ${err.message}`, {
       cause: err,
       reported: true,
+      data: { checks },
     });
     throw failure;
   }
 
   let loadedConfig;
   try {
-    loadedConfig = await loadConfig(cliProvider, { model: cliModel });
+    loadedConfig = await loadConfig(cliProvider, {
+      model: cliModel,
+      resolveCredentials: !offline,
+      cwd,
+    });
   } catch (err) {
     const classified = classifyError(err);
     addCheck(checks, 'Config', 'fail', classified.message);
     classified.reported = true;
+    classified.data = { ...(classified.data || {}), checks };
     throw classified;
   }
 
@@ -89,21 +99,27 @@ export async function runDoctor(cliProvider = null, cliModel = null) {
   );
   addCheck(checks, 'Credentials', credentialWarning ? 'warn' : 'pass', credentialSourceLabel);
   if (credentialWarning) warnings.push(credentialWarning);
-  let report;
-  try {
-    report = await checkConnection(config);
-    const usage = report.usage ? `; tokens=${formatUsage(report.usage)}` : '';
-    addCheck(
-      checks,
-      'Connectivity',
-      'pass',
-      `${formatMs(report.elapsed)}; model=${report.model || config.modelId}${usage}`,
-    );
-  } catch (err) {
-    const classified = classifyError(err);
-    addCheck(checks, 'Connectivity', 'fail', classified.message);
-    classified.reported = true;
-    throw classified;
+
+  let report = null;
+  if (offline) {
+    addCheck(checks, 'Connectivity', 'skip', 'skipped (--offline)');
+  } else {
+    try {
+      report = await checkConnection(config);
+      const usage = report.usage ? `; tokens=${formatUsage(report.usage)}` : '';
+      addCheck(
+        checks,
+        'Connectivity',
+        'pass',
+        `${formatMs(report.elapsed)}; model=${report.model || config.modelId}${usage}`,
+      );
+    } catch (err) {
+      const classified = classifyError(err);
+      addCheck(checks, 'Connectivity', 'fail', classified.message);
+      classified.reported = true;
+      classified.data = { ...(classified.data || {}), checks };
+      throw classified;
+    }
   }
 
   console.log('\n  ' + chalk.green.bold(`✓ Doctor passed (${checks.length} checks)\n`));
@@ -111,10 +127,11 @@ export async function runDoctor(cliProvider = null, cliModel = null) {
     message: `doctor: ${checks.length} checks passed`,
     provider,
     model: config.modelId,
-    latencyMs: report.elapsed,
-    usage: report.usage,
+    latencyMs: report ? report.elapsed : null,
+    usage: report ? report.usage : null,
     warnings,
     exitReason: 'doctor_ok',
     committed: false,
+    data: { checks },
   };
 }

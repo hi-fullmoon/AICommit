@@ -64,6 +64,9 @@ import {
   safeExportPlanPath,
 } from './split.js';
 import { createSplitPlanArtifact, writeSplitPlanArtifact } from './split-plan.js';
+import { allocateManagedPlan, resolvePlanTarget } from './plan-store.js';
+import { runInspect } from './inspect.js';
+import { createManualPlan, updateExistingPlan, validateExistingPlan } from './plan-command.js';
 import { runModelTask } from './generation-ui.js';
 import { runSetup } from './setup.js';
 import { detectProviderType } from './providers.js';
@@ -112,6 +115,7 @@ async function runMain() {
     cliProvider,
     cliModel,
     cliReasoning,
+    cliHint,
     output,
     debug,
     split,
@@ -119,6 +123,14 @@ async function runMain() {
     generate,
     generateScope,
     previewScope,
+    inspect,
+    inspectScope,
+    planAction,
+    planScope,
+    planId,
+    inlineMessage,
+    groupsJson,
+    readStdin,
     splitPlanFile,
     dryRun,
     yes,
@@ -126,6 +138,8 @@ async function runMain() {
     setup,
     update,
     doctor,
+    offline,
+    mcp,
     configAction,
     policyAction,
     policyMessageFile,
@@ -136,6 +150,11 @@ async function runMain() {
   } = parseArgs();
 
   if (help || version) return { exitReason: help ? 'help' : 'version' };
+  if (mcp) {
+    const { startMcpServer } = await import('./mcp.js');
+    await startMcpServer();
+    return { exitReason: 'mcp_closed' };
+  }
   if (completionShell) {
     process.stdout.write(generateCompletion(completionShell));
     return { exitReason: 'completion' };
@@ -145,6 +164,8 @@ async function runMain() {
     machineOutput &&
     !yes &&
     !doctor &&
+    !inspect &&
+    !planAction &&
     !configAction &&
     !policyAction &&
     !update &&
@@ -162,14 +183,53 @@ async function runMain() {
     return;
   }
 
+  let effectiveCwd = process.cwd();
   if (targetPath) {
     const resolved = resolve(targetPath);
     try {
       await stat(resolved);
+      effectiveCwd = resolved;
       process.chdir(resolved);
     } catch {
       throw fail(ERROR_CATEGORIES.CONFIG, `'${targetPath}' is not a valid directory.`);
     }
+  }
+
+  if (inspect) {
+    return runInspect({ cwd: effectiveCwd, scope: inspectScope, machineOutput });
+  }
+
+  if (planAction === 'create') {
+    return createManualPlan({
+      cwd: effectiveCwd,
+      scope: planScope || 'staged',
+      message: inlineMessage,
+      groupsJson,
+      stdin: readStdin,
+      file: splitPlanFile,
+      machineOutput,
+    });
+  }
+
+  if (planAction === 'update') {
+    return updateExistingPlan({
+      cwd: effectiveCwd,
+      planId,
+      file: splitPlanFile,
+      message: inlineMessage,
+      groupsJson,
+      stdin: readStdin,
+      machineOutput,
+    });
+  }
+
+  if (planAction === 'validate') {
+    return validateExistingPlan({
+      cwd: effectiveCwd,
+      planId,
+      file: splitPlanFile,
+      machineOutput,
+    });
   }
 
   if (configAction) {
@@ -177,14 +237,18 @@ async function runMain() {
       provider: cliProvider,
       model: cliModel,
       machineOutput,
+      cwd: effectiveCwd,
     });
   }
 
   if (policyAction) {
     return runPolicyCommand(policyAction, {
       messageFile: policyMessageFile,
+      message: inlineMessage,
+      stdin: readStdin,
       range: policyRange,
       machineOutput,
+      cwd: effectiveCwd,
     });
   }
 
@@ -195,27 +259,39 @@ async function runMain() {
     '  ' + chalk.cyan.bold('⚡ aicommit ') + chalk.dim('AI-powered commit message generator'),
   );
   console.log('  ' + chalk.dim('─'.repeat(45)));
-  console.log('  ' + chalk.dim(`Working directory: ${sanitizeTerminalText(process.cwd())}`));
+  console.log('  ' + chalk.dim(`Working directory: ${sanitizeTerminalText(effectiveCwd)}`));
 
   if (['apply', 'resume', 'abort', 'status'].includes(splitCommand)) {
-    const projectRoot = getProjectRoot();
+    const projectRoot = getProjectRoot(effectiveCwd);
     if (!isGitRepo(projectRoot)) {
-      throw fail(ERROR_CATEGORIES.GIT_STATE, `Not a git repository: ${process.cwd()}`);
+      throw fail(ERROR_CATEGORIES.GIT_STATE, `Not a git repository: ${effectiveCwd}`, {
+        nextAction: 'Run inside a Git repository or pass --cwd=<repo-path>.',
+      });
     }
     if (splitCommand === 'resume') return resumeSplit(projectRoot, { yes, machineOutput });
     if (splitCommand === 'abort') return abortSplit(projectRoot, { yes, machineOutput });
     if (splitCommand === 'status') return splitStatus(projectRoot);
-    return applySplitPlan(projectRoot, splitPlanFile, { yes, machineOutput });
+    const resolvedTarget = resolvePlanTarget(projectRoot, {
+      file: splitPlanFile,
+      planId,
+      cwd: effectiveCwd,
+    });
+    return applySplitPlan(projectRoot, resolvedTarget.path, {
+      yes,
+      machineOutput,
+      planId: resolvedTarget.planId,
+    });
   }
 
-  if (doctor) return runDoctor(cliProvider, cliModel);
+  if (doctor) return runDoctor(cliProvider, cliModel, { offline, cwd: effectiveCwd });
 
   // ── 1. Config ───────────────────────────────────────────────────────
 
   const { config, projectRoot, loaded, providerName, modelName, teamPolicyPath } = await loadConfig(
     cliProvider,
-    { model: cliModel },
+    { model: cliModel, cwd: effectiveCwd },
   );
+  if (cliHint) config.hint = cliHint;
   const selectedProvider = providerName || detectProviderType(config.apiUrl, config.providerType);
   const warnings = [];
 
@@ -340,6 +416,13 @@ async function runMain() {
   }
 
   if (split) {
+    let exportPlanPath = splitCommand === 'plan' ? splitPlanFile : null;
+    let exportPlanId = null;
+    if (splitCommand === 'plan' && !exportPlanPath) {
+      const managed = await allocateManagedPlan(projectRoot);
+      exportPlanPath = managed.path;
+      exportPlanId = managed.planId;
+    }
     const handled = await splitFlow(config, projectRoot, {
       scope: split,
       dryRun,
@@ -347,7 +430,8 @@ async function runMain() {
       allowSingleFallback,
       machineOutput,
       provider: selectedProvider,
-      exportPlanPath: splitCommand === 'plan' ? splitPlanFile : null,
+      exportPlanPath,
+      exportPlanId,
     });
     if (handled) return handled === true ? { exitReason: 'success' } : handled;
     // Only one changed file — continue with the normal single-commit flow.
@@ -363,7 +447,7 @@ async function runMain() {
   const effectiveScope = generate ? generateScope : previewScope;
   let stagedAllForPreview = false;
   const generateSnapshot = generate
-    ? (() => {
+    ? await (async () => {
         const changes =
           generateScope === 'staged'
             ? getStagedChangedFiles(projectRoot)
@@ -372,7 +456,23 @@ async function runMain() {
           throw fail(
             ERROR_CATEGORIES.GIT_STATE,
             `No ${generateScope} changes to generate a plan for.`,
+            {
+              code: generateScope === 'staged' ? 'no_staged_changes' : 'no_changes',
+              nextAction:
+                generateScope === 'staged'
+                  ? 'Stage changes with git add or pass --scope=all.'
+                  : 'Make repository changes before generating a plan.',
+            },
           );
+        }
+        let managedPlanId = null;
+        let targetFile;
+        if (splitPlanFile) {
+          targetFile = safeExportPlanPath(projectRoot, splitPlanFile);
+        } else {
+          const managed = await allocateManagedPlan(projectRoot);
+          managedPlanId = managed.planId;
+          targetFile = managed.path;
         }
         return {
           changes,
@@ -385,7 +485,8 @@ async function runMain() {
             changes,
             generateScope,
           ),
-          file: safeExportPlanPath(projectRoot, splitPlanFile),
+          file: targetFile,
+          planId: managedPlanId,
         };
       })()
     : null;
@@ -468,6 +569,8 @@ async function runMain() {
       );
       throw fail(ERROR_CATEGORIES.GIT_STATE, '--yes requires explicitly staged changes.', {
         reported: true,
+        code: 'no_staged_changes',
+        nextAction: 'Stage changes with git add or use aicommit generate --scope=all.',
       });
     }
 
@@ -602,7 +705,10 @@ async function runMain() {
       throw fail(
         ERROR_CATEGORIES.SENSITIVE_DATA,
         'Non-interactive generate --scope=all refuses sensitive content; review and stage intended files explicitly.',
-        { code: 'sensitive_all_scope' },
+        {
+          code: 'sensitive_all_scope',
+          nextAction: 'Remove or unstage sensitive files, then run aicommit inspect --output=json.',
+        },
       );
     }
     warnings.push('Sensitive data was detected and protected before the provider request.');
@@ -927,6 +1033,14 @@ async function runMain() {
           '✓ Dry run complete — no commit was created and tool-owned staging was restored.\n',
         ),
     );
+    const dryRunData = {
+      ...(generateSnapshot?.planId ? { planId: generateSnapshot.planId } : {}),
+      ...(analysis
+        ? {
+            analysis: { ...analysis.coverage, ...generationConfig.analysisBudget.snapshot() },
+          }
+        : {}),
+    };
     return {
       message,
       plan,
@@ -939,13 +1053,7 @@ async function runMain() {
       usage,
       warnings,
       exitReason: 'dry_run',
-      ...(analysis
-        ? {
-            data: {
-              analysis: { ...analysis.coverage, ...generationConfig.analysisBudget.snapshot() },
-            },
-          }
-        : {}),
+      ...(Object.keys(dryRunData).length ? { data: dryRunData } : {}),
       committed: false,
       edited: wasEdited,
       rewrites: regenerateCount + automaticCorrectionCount,

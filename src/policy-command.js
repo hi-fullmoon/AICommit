@@ -47,8 +47,8 @@ function policyFingerprint(policy) {
     .digest('hex');
 }
 
-async function messageFromFile(path) {
-  const absolutePath = resolve(path);
+async function messageFromFile(path, cwd = process.cwd()) {
+  const absolutePath = resolve(cwd, path);
   let info;
   try {
     info = await lstat(absolutePath);
@@ -132,16 +132,90 @@ function printResults(data) {
   );
 }
 
+function policyIssueHint(code, policy) {
+  switch (code) {
+    case 'format':
+      return 'Use "<type>[optional scope][optional !]: <subject>" on the first line.';
+    case 'type':
+      return `Use an allowed type: ${policy.types.join(', ')}.`;
+    case 'scope_required':
+      return policy.scope.values.length
+        ? `Include a required scope (${policy.scope.values.join(', ')}).`
+        : 'Include a required scope.';
+    case 'scope_forbidden':
+      return 'Remove the scope from the commit header.';
+    case 'scope_value':
+      return policy.scope.values.length
+        ? `Use an allowed scope: ${policy.scope.values.join(', ')}.`
+        : 'Use a scope that is not disallowed by policy.';
+    case 'subject_length':
+      return `Keep the subject at most ${policy.subject.maxLength} characters.`;
+    case 'header_length':
+      return `Keep the complete header at most ${policy.subject.headerMaxLength} characters.`;
+    case 'language':
+      return `Write the subject in ${policy.effectiveLanguage === 'zh' ? 'Simplified Chinese' : 'English'}.`;
+    case 'body_separator':
+      return 'Separate the body from the subject with a blank line.';
+    case 'body_required':
+      return 'Add a non-empty commit body.';
+    case 'body_forbidden':
+      return 'Remove the commit body.';
+    case 'body_length':
+      return `Keep the body at most ${policy.body.maxLines} non-empty lines.`;
+    case 'breaking_forbidden':
+      return 'Remove breaking-change markers.';
+    case 'breaking_required':
+      return 'Add a "!" marker or "BREAKING CHANGE:" footer.';
+    default:
+      return null;
+  }
+}
+
+async function readStdinMessage() {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    total += buf.length;
+    if (total > MAX_MESSAGE_FILE_BYTES) {
+      throw fail(ERROR_CATEGORIES.CONFIG, 'Policy stdin message exceeds 1 MiB.');
+    }
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (!text.trim()) {
+    throw fail(ERROR_CATEGORIES.CONFIG, 'Policy stdin message is empty.');
+  }
+  return [{ id: 'stdin', message: text }];
+}
+
+function messageFromInline(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    throw fail(ERROR_CATEGORIES.CONFIG, 'Policy message must be a non-empty string.');
+  }
+  if (Buffer.byteLength(text, 'utf8') > MAX_MESSAGE_FILE_BYTES) {
+    throw fail(ERROR_CATEGORIES.CONFIG, 'Policy message exceeds 1 MiB.');
+  }
+  return [{ id: 'message', message: text }];
+}
+
 export async function runPolicyCommand(
   action,
-  { messageFile = null, range = null, machineOutput = false } = {},
+  {
+    messageFile = null,
+    message = null,
+    stdin = false,
+    range = null,
+    machineOutput = false,
+    cwd = process.cwd(),
+  } = {},
 ) {
   if (action === 'template') {
     process.stdout.write(renderTeamPolicyTemplate());
     return { exitReason: 'policy_template' };
   }
 
-  const loaded = await loadConfig(null, { resolveCredentials: false });
+  const loaded = await loadConfig(null, { resolveCredentials: false, cwd });
   const constraints = detectCommitlintConstraints(
     loaded.projectRoot,
     DEFAULT_REPOSITORY_CONTEXT.commitlint,
@@ -153,28 +227,44 @@ export async function runPolicyCommand(
   );
   const policy = normalizeCommitPolicy(effective, loaded.config.language);
   const entries = messageFile
-    ? await messageFromFile(messageFile)
-    : messagesFromRange(loaded.projectRoot, range || 'HEAD');
+    ? await messageFromFile(messageFile, cwd)
+    : message !== null
+      ? messageFromInline(message)
+      : stdin
+        ? await readStdinMessage()
+        : messagesFromRange(loaded.projectRoot, range || 'HEAD');
+  const source = messageFile
+    ? 'file'
+    : message !== null
+      ? 'message'
+      : stdin
+        ? 'stdin'
+        : 'git-range';
   const results = entries.map((entry) => resultFor(entry, policy));
   const invalidCount = results.filter((result) => !result.valid).length;
   const machineResults = results.map((result) => ({
     id: result.id,
     valid: result.valid,
-    issues: result.issues.map(({ code, severity }) => ({ code, severity })),
+    issues: result.issues.map(({ code, severity }) => {
+      const hint = policyIssueHint(code, policy);
+      return hint ? { code, severity, hint } : { code, severity };
+    }),
   }));
   const data = {
     valid: invalidCount === 0,
     invalidCount,
     policy: normalizedPolicyDocument(policy),
     policyFingerprint: policyFingerprint(policy),
-    source: messageFile ? 'file' : 'git-range',
-    range: messageFile ? null : range || 'HEAD',
+    source,
+    range: source === 'git-range' ? range || 'HEAD' : null,
     commitlintSource: constraints?.path || null,
     results: machineResults,
   };
   if (!machineOutput) printResults({ ...data, results });
   if (invalidCount) {
     throw fail(ERROR_CATEGORIES.CONFIG, `Team policy rejected ${invalidCount} commit message(s).`, {
+      code: 'policy_violation',
+      nextAction: 'Adjust the commit message to satisfy data.policy rules and re-check.',
       reported: !machineOutput,
       data,
     });

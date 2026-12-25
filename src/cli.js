@@ -16,27 +16,35 @@ function showHelp() {
     ${chalk.dim('$')} aicommit [path] [options]
     ${chalk.dim('$')} aicommit setup
     ${chalk.dim('$')} aicommit update
-    ${chalk.dim('$')} aicommit generate --scope=staged|all --file=<path> [options]
-    ${chalk.dim('$')} aicommit apply --file=<path> [options]
+    ${chalk.dim('$')} aicommit generate --scope=staged|all [--file=<path>] [options]
+    ${chalk.dim('$')} aicommit apply (--plan=<id>|--file=<path>) [options]
+    ${chalk.dim('$')} aicommit inspect [--scope=staged|all] [options]
+    ${chalk.dim('$')} aicommit plan <create|update|validate> [options]
     ${chalk.dim('$')} aicommit split [run|plan|apply|resume|abort|status] [options]
+    ${chalk.dim('$')} aicommit mcp
 
   ${chalk.bold('Everyday commands:')}
     setup                 Interactive configuration wizard
     update                Update the global npm installation to latest
     doctor                Diagnose runtime, config, credentials, and connectivity
+    inspect               Inspect repository changes, policy, sensitivity, and split state locally
     split                 Plan and create file-level logical commits
     generate              Export one validated commit plan without committing
-    apply                 Apply a validated commit plan
+    apply                 Apply a validated commit plan (by --plan or --file)
 
   ${chalk.bold('Advanced commands:')}
+    plan create           Create a validated plan from caller-supplied message or groups JSON
+    plan update           Update messages or group assignments in an existing plan
+    plan validate         Validate a plan against policy and current repository state
+    mcp                   Start the stdio MCP server for AI coding agents
     config show           Print the effective configuration with secrets redacted
     config validate       Parse, merge, and validate configuration without reading credentials
     config path           Print user, project, and team-policy paths
     policy template       Print a safe repository team-policy template
-    policy check          Validate a message file or Git range with the effective team policy
+    policy check          Validate a message, file, stdin, or Git range with the effective team policy
     completion            Generate Bash, Zsh, or Fish completion on stdout
     split plan            Generate and export a fingerprinted JSON plan
-    split apply           Validate and apply an exported JSON plan
+    split apply           Validate and apply an exported or managed JSON plan
     split resume          Resume the repository's unfinished transaction
     split abort           Discard recovery metadata; keep commits and changes
     split status          Inspect recovery metadata without changing Git state
@@ -47,11 +55,18 @@ function showHelp() {
   ${chalk.bold('Options:')}
     -h, --help            Show this help message
     -v, --version         Show version number
+    -C, --cwd=<dir>       Run in the target directory
     -l, --lang=<zh|en>    Commit message language (default: zh)
     -p, --provider=<name> Use the named provider from config "providers"
     -m, --model=<name>    Use a named model from the selected provider
-    --scope=<scope>       Scope for dry-run, generate, or split planning: staged, all
+    --scope=<scope>       Scope for inspect, dry-run, generate, plan, or split: staged, all
     --file=<path>         Commit-plan artifact or commit-message file
+    --plan=<id>           Managed plan id stored under .git/aicommit/plans/
+    --message=<text>      Inline commit message for "policy check" or "plan create|update"
+    --groups-json=<json>  JSON array/object of commit groups for "plan create|update"
+    --stdin               Read message or plan JSON payload from stdin
+    --hint=<text>         Short intent hint for commit or split generation (max 500 chars)
+    --offline             Skip remote connectivity check in "doctor"
     --range=<revision>    Git revision/range for "policy check" (default: HEAD)
     --reasoning=<level>   Set reasoning effort (enabled by default: medium)
     --no-reasoning        Explicitly disable reasoning when supported
@@ -92,6 +107,7 @@ function parsedDefaults(overrides = {}) {
     cliProvider: null,
     cliModel: null,
     cliReasoning: null,
+    cliHint: null,
     output: 'text',
     debug: false,
     split: null,
@@ -99,6 +115,14 @@ function parsedDefaults(overrides = {}) {
     generate: false,
     generateScope: null,
     previewScope: null,
+    inspect: false,
+    inspectScope: null,
+    planAction: null,
+    planScope: null,
+    planId: null,
+    inlineMessage: null,
+    groupsJson: null,
+    readStdin: false,
     splitPlanFile: null,
     dryRun: false,
     yes: false,
@@ -106,6 +130,8 @@ function parsedDefaults(overrides = {}) {
     setup: false,
     update: false,
     doctor: false,
+    offline: false,
+    mcp: false,
     configAction: null,
     policyAction: null,
     policyMessageFile: null,
@@ -145,8 +171,30 @@ export function parseArgs(args = process.argv.slice(2)) {
     return parsedDefaults({ completionShell: shell });
   }
 
+  if (args[0] === 'mcp') {
+    if (args.length > 1) {
+      throw fail(
+        ERROR_CATEGORIES.CONFIG,
+        `"mcp" takes no arguments — got: ${args.slice(1).join(' ')}`,
+      );
+    }
+    return parsedDefaults({ mcp: true });
+  }
+
   const update = args[0] === 'update';
   if (update) args = args.slice(1);
+
+  const inspect = !update && args[0] === 'inspect';
+  if (inspect) args = args.slice(1);
+
+  let planAction = null;
+  if (!update && !inspect && args[0] === 'plan') {
+    planAction = args[1];
+    if (!['create', 'update', 'validate'].includes(planAction)) {
+      throw fail(ERROR_CATEGORIES.CONFIG, 'plan requires one action: create, update, or validate.');
+    }
+    args = args.slice(2);
+  }
 
   if (!update && args[0] === 'policy' && args[1] === 'template') {
     if (args.length !== 2) {
@@ -205,15 +253,23 @@ export function parseArgs(args = process.argv.slice(2)) {
   if (doctor) args = args.slice(1);
 
   let targetPath = null;
+  let cwdOption = null;
   let cliLang = null;
   let cliProvider = null;
   let cliModel = null;
   let cliReasoning = null;
+  let cliHint = null;
   let output = 'text';
   let debug = false;
   let split = null;
   let generateScope = null;
   let previewScope = null;
+  let inspectScope = null;
+  let planScope = null;
+  let planId = null;
+  let inlineMessage = null;
+  let groupsJson = null;
+  let readStdin = false;
   let splitPlanFile = null;
   let policyMessageFile = null;
   let policyRange = null;
@@ -221,6 +277,7 @@ export function parseArgs(args = process.argv.slice(2)) {
   let dryRun = false;
   let yes = false;
   let allowSingleFallback = false;
+  let offline = false;
   const setup = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -238,6 +295,76 @@ export function parseArgs(args = process.argv.slice(2)) {
 
     if (arg === '--debug') {
       debug = true;
+      continue;
+    }
+
+    if (arg === '-C' || arg === '--cwd') {
+      cwdOption = takeValue(args, i, arg, 'dir');
+      i++;
+      continue;
+    }
+
+    if (arg.startsWith('--cwd=')) {
+      cwdOption = arg.slice('--cwd='.length);
+      if (!cwdOption) throw fail(ERROR_CATEGORIES.CONFIG, 'Missing value for --cwd.');
+      continue;
+    }
+
+    if (arg === '--offline') {
+      offline = true;
+      continue;
+    }
+
+    if (arg === '--stdin') {
+      readStdin = true;
+      continue;
+    }
+
+    if (arg === '--plan') {
+      planId = takeValue(args, i, arg, 'id');
+      i++;
+      continue;
+    }
+
+    if (arg.startsWith('--plan=')) {
+      planId = arg.slice('--plan='.length);
+      if (!planId) throw fail(ERROR_CATEGORIES.CONFIG, 'Missing value for --plan.');
+      continue;
+    }
+
+    if (arg === '--message') {
+      inlineMessage = takeValue(args, i, arg, 'text');
+      i++;
+      continue;
+    }
+
+    if (arg.startsWith('--message=')) {
+      inlineMessage = arg.slice('--message='.length);
+      if (!inlineMessage) throw fail(ERROR_CATEGORIES.CONFIG, 'Missing value for --message.');
+      continue;
+    }
+
+    if (arg === '--groups-json') {
+      groupsJson = takeValue(args, i, arg, 'json');
+      i++;
+      continue;
+    }
+
+    if (arg.startsWith('--groups-json=')) {
+      groupsJson = arg.slice('--groups-json='.length);
+      if (!groupsJson) throw fail(ERROR_CATEGORIES.CONFIG, 'Missing value for --groups-json.');
+      continue;
+    }
+
+    if (arg === '--hint') {
+      cliHint = takeValue(args, i, arg, 'text');
+      i++;
+      continue;
+    }
+
+    if (arg.startsWith('--hint=')) {
+      cliHint = arg.slice('--hint='.length);
+      if (!cliHint) throw fail(ERROR_CATEGORIES.CONFIG, 'Missing value for --hint.');
       continue;
     }
 
@@ -260,7 +387,9 @@ export function parseArgs(args = process.argv.slice(2)) {
       if (!['staged', 'all'].includes(scope)) {
         throw fail(ERROR_CATEGORIES.CONFIG, `Invalid split scope: "${scope}". Use staged or all.`);
       }
-      if (generate) generateScope = scope;
+      if (inspect) inspectScope = scope;
+      else if (planAction) planScope = scope;
+      else if (generate) generateScope = scope;
       else if (splitCommand) split = scope;
       else previewScope = scope;
       continue;
@@ -272,7 +401,9 @@ export function parseArgs(args = process.argv.slice(2)) {
       if (!['staged', 'all'].includes(scope)) {
         throw fail(ERROR_CATEGORIES.CONFIG, `Invalid split scope: "${scope}". Use staged or all.`);
       }
-      if (generate) generateScope = scope;
+      if (inspect) inspectScope = scope;
+      else if (planAction) planScope = scope;
+      else if (generate) generateScope = scope;
       else if (splitCommand) split = scope;
       else previewScope = scope;
       continue;
@@ -402,6 +533,11 @@ export function parseArgs(args = process.argv.slice(2)) {
     }
   }
 
+  if (cwdOption && targetPath) {
+    throw fail(ERROR_CATEGORIES.CONFIG, 'Specify either a target path or --cwd, not both.');
+  }
+  const effectiveTargetPath = cwdOption || targetPath;
+
   const reasoningLevels = ['off', ...REASONING_EFFORTS];
   if (cliReasoning && !reasoningLevels.includes(cliReasoning)) {
     throw fail(
@@ -412,9 +548,18 @@ export function parseArgs(args = process.argv.slice(2)) {
   if (!['text', 'json'].includes(output)) {
     throw fail(ERROR_CATEGORIES.CONFIG, `Invalid output mode: "${output}". Use text or json.`);
   }
+  if (cliHint && cliHint.length > 500) {
+    throw fail(ERROR_CATEGORIES.CONFIG, '--hint must be at most 500 characters.');
+  }
+  if (offline && !doctor) {
+    throw fail(ERROR_CATEGORIES.CONFIG, '--offline is only valid with "aicommit doctor".');
+  }
   if (splitCommand) {
-    if (['plan', 'apply'].includes(splitCommand) && !splitPlanFile) {
-      throw fail(ERROR_CATEGORIES.CONFIG, `split ${splitCommand} requires --file=<path>.`);
+    if (splitCommand === 'apply' && !splitPlanFile && !planId) {
+      throw fail(ERROR_CATEGORIES.CONFIG, 'split apply requires --file=<path> or --plan=<id>.');
+    }
+    if (splitCommand === 'apply' && splitPlanFile && planId) {
+      throw fail(ERROR_CATEGORIES.CONFIG, 'Specify either --file or --plan, not both.');
     }
     if (splitCommand === 'run' || splitCommand === 'plan') {
       split ||= 'prompt';
@@ -424,8 +569,14 @@ export function parseArgs(args = process.argv.slice(2)) {
           'Non-interactive split requires an explicit scope: use --scope=staged or --scope=all.',
         );
       }
-      if (splitCommand === 'run' && splitPlanFile) {
-        throw fail(ERROR_CATEGORIES.CONFIG, 'split run does not accept --file.');
+      if (splitCommand === 'run' && (splitPlanFile || planId)) {
+        throw fail(ERROR_CATEGORIES.CONFIG, 'split run does not accept --file or --plan.');
+      }
+      if (splitCommand === 'plan' && planId) {
+        throw fail(
+          ERROR_CATEGORIES.CONFIG,
+          'split plan does not accept --plan; omit --file to allocate a managed plan id.',
+        );
       }
       if (splitCommand === 'plan') dryRun = true;
     } else if (splitCommand === 'apply') {
@@ -435,46 +586,190 @@ export function parseArgs(args = process.argv.slice(2)) {
           'split apply reads its scope from the plan; do not pass --scope.',
         );
       }
-      if (cliProvider || cliModel || cliLang || cliReasoning || dryRun) {
+      if (
+        cliProvider ||
+        cliModel ||
+        cliLang ||
+        cliReasoning ||
+        cliHint ||
+        dryRun ||
+        inlineMessage ||
+        groupsJson ||
+        readStdin
+      ) {
         throw fail(
           ERROR_CATEGORIES.CONFIG,
-          'split apply accepts only --file, --yes, --output, and --debug.',
+          'split apply accepts only --file or --plan, --cwd, --yes, --output, and --debug.',
         );
       }
     } else {
-      if (splitPlanFile || split || cliProvider || cliModel || cliLang || cliReasoning || dryRun) {
+      if (
+        splitPlanFile ||
+        planId ||
+        split ||
+        cliProvider ||
+        cliModel ||
+        cliLang ||
+        cliReasoning ||
+        cliHint ||
+        dryRun ||
+        inlineMessage ||
+        groupsJson ||
+        readStdin
+      ) {
         throw fail(
           ERROR_CATEGORIES.CONFIG,
-          `split ${splitCommand} accepts only an optional path, --yes, --output, and --debug.`,
+          `split ${splitCommand} accepts only an optional path/--cwd, --yes, --output, and --debug.`,
         );
       }
     }
   }
   if (generate) {
-    if (!generateScope || !splitPlanFile) {
+    if (!generateScope) {
+      throw fail(ERROR_CATEGORIES.CONFIG, 'generate requires --scope=staged|all.');
+    }
+    if (planId) {
       throw fail(
         ERROR_CATEGORIES.CONFIG,
-        'generate requires --scope=staged|all and --file=<path>.',
+        'generate does not accept --plan; omit --file to allocate a managed plan id.',
       );
     }
-    if (splitCommand || allowSingleFallback) {
-      throw fail(ERROR_CATEGORIES.CONFIG, 'generate does not accept split commit options.');
+    if (splitCommand || allowSingleFallback || inlineMessage || groupsJson || readStdin) {
+      throw fail(ERROR_CATEGORIES.CONFIG, 'generate does not accept split or manual plan options.');
     }
     dryRun = true;
   }
-  if (splitScopeOption && !generate && splitCommand && !['run', 'plan'].includes(splitCommand)) {
+  if (inspect) {
+    if (
+      cliProvider ||
+      cliModel ||
+      cliLang ||
+      cliReasoning ||
+      cliHint ||
+      split ||
+      splitCommand ||
+      splitPlanFile ||
+      planId ||
+      inlineMessage ||
+      groupsJson ||
+      readStdin ||
+      dryRun ||
+      yes ||
+      allowSingleFallback
+    ) {
+      throw fail(
+        ERROR_CATEGORIES.CONFIG,
+        'inspect accepts only an optional path/--cwd, --scope, --output, and --debug.',
+      );
+    }
+  }
+  if (planAction) {
+    if (
+      cliProvider ||
+      cliModel ||
+      cliLang ||
+      cliReasoning ||
+      cliHint ||
+      split ||
+      splitCommand ||
+      dryRun ||
+      yes ||
+      allowSingleFallback ||
+      policyRange
+    ) {
+      throw fail(
+        ERROR_CATEGORIES.CONFIG,
+        `plan ${planAction} does not accept generation or commit-execution flags.`,
+      );
+    }
+    if (planAction === 'create') {
+      if (planId) {
+        throw fail(
+          ERROR_CATEGORIES.CONFIG,
+          'plan create does not accept --plan; omit --file to allocate a managed plan id.',
+        );
+      }
+      const inputModes = [Boolean(inlineMessage), Boolean(groupsJson), Boolean(readStdin)].filter(
+        Boolean,
+      ).length;
+      if (inputModes !== 1) {
+        throw fail(
+          ERROR_CATEGORIES.CONFIG,
+          'plan create requires exactly one input: --message, --groups-json, or --stdin.',
+        );
+      }
+    } else if (planAction === 'update') {
+      if (planScope) {
+        throw fail(ERROR_CATEGORIES.CONFIG, 'plan update reads its scope from the existing plan.');
+      }
+      if ((!splitPlanFile && !planId) || (splitPlanFile && planId)) {
+        throw fail(
+          ERROR_CATEGORIES.CONFIG,
+          'plan update requires either --plan=<id> or --file=<path>.',
+        );
+      }
+      const inputModes = [Boolean(inlineMessage), Boolean(groupsJson), Boolean(readStdin)].filter(
+        Boolean,
+      ).length;
+      if (inputModes !== 1) {
+        throw fail(
+          ERROR_CATEGORIES.CONFIG,
+          'plan update requires exactly one input: --message, --groups-json, or --stdin.',
+        );
+      }
+    } else if (planAction === 'validate') {
+      if (planScope || inlineMessage || groupsJson || readStdin) {
+        throw fail(
+          ERROR_CATEGORIES.CONFIG,
+          'plan validate accepts only --plan or --file, --cwd, --output, and --debug.',
+        );
+      }
+      if ((!splitPlanFile && !planId) || (splitPlanFile && planId)) {
+        throw fail(
+          ERROR_CATEGORIES.CONFIG,
+          'plan validate requires either --plan=<id> or --file=<path>.',
+        );
+      }
+    }
+  }
+  if (
+    splitScopeOption &&
+    !inspect &&
+    !planAction &&
+    !generate &&
+    splitCommand &&
+    !['run', 'plan'].includes(splitCommand)
+  ) {
     throw fail(
       ERROR_CATEGORIES.CONFIG,
-      '--scope is only valid with dry-run, generate, split run, or split plan.',
+      '--scope is only valid with inspect, dry-run, generate, plan create, split run, or split plan.',
     );
   }
   if (previewScope && !dryRun) {
     throw fail(ERROR_CATEGORIES.CONFIG, '--scope without a subcommand requires --dry-run.');
   }
-  if (splitPlanFile && !generate && !['plan', 'apply'].includes(splitCommand)) {
+  if (splitPlanFile && !generate && !planAction && !['plan', 'apply'].includes(splitCommand)) {
     throw fail(
       ERROR_CATEGORIES.CONFIG,
-      '--file is only valid with generate, apply, or split plan/apply.',
+      '--file is only valid with generate, apply, plan, policy check, or split plan/apply.',
+    );
+  }
+  if (planId && !planAction && splitCommand !== 'apply') {
+    throw fail(
+      ERROR_CATEGORIES.CONFIG,
+      '--plan is only valid with apply, split apply, plan update, or plan validate.',
+    );
+  }
+  if ((inlineMessage || readStdin) && !planAction && policyAction !== 'check') {
+    throw fail(
+      ERROR_CATEGORIES.CONFIG,
+      '--message and --stdin are only valid with "policy check" or "plan create|update".',
+    );
+  }
+  if (groupsJson && !planAction) {
+    throw fail(
+      ERROR_CATEGORIES.CONFIG,
+      '--groups-json is only valid with "plan create" or "plan update".',
     );
   }
   if (allowSingleFallback && (splitCommand !== 'run' || !yes || dryRun)) {
@@ -485,11 +780,22 @@ export function parseArgs(args = process.argv.slice(2)) {
   }
   if (
     configAction &&
-    (cliLang || cliReasoning || split || splitCommand || splitPlanFile || dryRun || yes)
+    (cliLang ||
+      cliReasoning ||
+      cliHint ||
+      split ||
+      splitCommand ||
+      splitPlanFile ||
+      planId ||
+      inlineMessage ||
+      groupsJson ||
+      readStdin ||
+      dryRun ||
+      yes)
   ) {
     throw fail(
       ERROR_CATEGORIES.CONFIG,
-      'config accepts only an optional path, --provider, --model, --output, and --debug.',
+      'config accepts only an optional path/--cwd, --provider, --model, --output, and --debug.',
     );
   }
   if (configAction === 'path' && (cliProvider || cliModel)) {
@@ -497,38 +803,75 @@ export function parseArgs(args = process.argv.slice(2)) {
   }
   if (
     policyAction &&
-    (cliProvider || cliModel || cliLang || cliReasoning || split || splitCommand || dryRun || yes)
+    (cliProvider ||
+      cliModel ||
+      cliLang ||
+      cliReasoning ||
+      cliHint ||
+      split ||
+      splitCommand ||
+      planId ||
+      groupsJson ||
+      dryRun ||
+      yes)
   ) {
     throw fail(
       ERROR_CATEGORIES.CONFIG,
-      'policy check accepts only an optional path, --file or --range, --output, and --debug.',
+      'policy check accepts only an optional path/--cwd, --file, --message, --stdin, or --range, --output, and --debug.',
     );
   }
   if (!policyAction && policyRange) {
     throw fail(ERROR_CATEGORIES.CONFIG, '--range is only valid with "aicommit policy check".');
   }
-  if (policyMessageFile && policyRange) {
-    throw fail(ERROR_CATEGORIES.CONFIG, 'policy check accepts either --file or --range, not both.');
+  if (policyAction === 'check') {
+    const sources = [
+      Boolean(policyMessageFile),
+      Boolean(inlineMessage),
+      Boolean(readStdin),
+      Boolean(policyRange),
+    ].filter(Boolean).length;
+    if (sources > 1) {
+      throw fail(
+        ERROR_CATEGORIES.CONFIG,
+        'policy check accepts at most one input: --file, --message, --stdin, or --range.',
+      );
+    }
   }
   if (
     doctor &&
-    (targetPath || cliLang || cliReasoning || split || splitPlanFile || dryRun || yes)
+    (targetPath ||
+      cliLang ||
+      cliReasoning ||
+      cliHint ||
+      split ||
+      splitPlanFile ||
+      planId ||
+      inlineMessage ||
+      groupsJson ||
+      readStdin ||
+      dryRun ||
+      yes)
   ) {
     throw fail(
       ERROR_CATEGORIES.CONFIG,
-      'doctor accepts only --provider, --model, --output, and --debug options.',
+      'doctor accepts only --cwd, --provider, --model, --offline, --output, and --debug options.',
     );
   }
   if (
     update &&
-    (targetPath ||
+    (effectiveTargetPath ||
       cliLang ||
       cliProvider ||
       cliModel ||
       cliReasoning ||
+      cliHint ||
       split ||
       splitCommand ||
       splitPlanFile ||
+      planId ||
+      inlineMessage ||
+      groupsJson ||
+      readStdin ||
       dryRun ||
       yes ||
       configAction ||
@@ -540,11 +883,12 @@ export function parseArgs(args = process.argv.slice(2)) {
   }
 
   return {
-    targetPath,
+    targetPath: effectiveTargetPath,
     cliLang,
     cliProvider,
     cliModel,
     cliReasoning,
+    cliHint,
     output,
     debug,
     split,
@@ -552,6 +896,14 @@ export function parseArgs(args = process.argv.slice(2)) {
     generate,
     generateScope,
     previewScope,
+    inspect,
+    inspectScope,
+    planAction,
+    planScope,
+    planId,
+    inlineMessage,
+    groupsJson,
+    readStdin,
     splitPlanFile,
     dryRun,
     yes,
@@ -559,6 +911,8 @@ export function parseArgs(args = process.argv.slice(2)) {
     setup,
     update,
     doctor,
+    offline,
+    mcp: false,
     configAction,
     policyAction,
     policyMessageFile,

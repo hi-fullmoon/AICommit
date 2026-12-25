@@ -48,16 +48,16 @@ function printPaths(paths) {
 
 export async function runConfigCommand(
   action,
-  { provider = null, model = null, machineOutput = false } = {},
+  { provider = null, model = null, machineOutput = false, cwd = process.cwd() } = {},
 ) {
-  const projectRoot = getProjectRoot();
+  const projectRoot = getProjectRoot(cwd);
   const paths = await inspectConfigPaths(projectRoot);
   if (action === 'path') {
     if (!machineOutput) printPaths(paths);
     return { exitReason: 'config_path', data: { projectRoot, paths } };
   }
 
-  const loaded = await loadConfig(provider, { model, resolveCredentials: false });
+  const loaded = await loadConfig(provider, { model, resolveCredentials: false, cwd });
   const data = {
     projectRoot: loaded.projectRoot,
     sources: loaded.loaded,

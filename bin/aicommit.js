@@ -7,10 +7,11 @@ import { sanitizeTerminalText } from '../src/utils.js';
 import { classifyError } from '../src/errors.js';
 import { errorOutput, isJsonOutputRequested, successOutput } from '../src/output.js';
 
-const jsonOutput = isJsonOutputRequested();
-if (jsonOutput) {
-  // Keep stdout as a strict one-object machine channel. Existing progress UI
-  // remains useful diagnostics, but is redirected to stderr in JSON mode.
+const mcpMode = process.argv[2] === 'mcp';
+const jsonOutput = !mcpMode && isJsonOutputRequested();
+if (jsonOutput || mcpMode) {
+  // Keep stdout as a strict machine channel (one JSON object or JSON-RPC frames).
+  // Existing progress UI remains useful diagnostics, redirected to stderr.
   console.log = console.error;
 }
 
